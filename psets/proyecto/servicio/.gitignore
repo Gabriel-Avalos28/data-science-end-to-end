@@ -1,3 +1,4 @@
 # Los regenera python servicio/exportar_modelo.py (modelo.joblib y modelo_version.txt ya estan
 # en el .gitignore de la raiz).
 referencias.csv
+referencia_deriva.json

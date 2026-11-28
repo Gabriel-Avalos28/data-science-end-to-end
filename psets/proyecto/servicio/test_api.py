@@ -17,6 +17,7 @@ from sklearn.pipeline import Pipeline
 
 from modelado.pipeline_proyecto import SERIE, columnas_modelo, preparacion
 from servicio import api
+from servicio.deriva import MonitorDeDeriva
 
 PETICION = {
     "fecha": "2016-05-23",
@@ -59,6 +60,12 @@ def modelo_de_prueba():
     return modelo
 
 
+def referencia_deriva_de_prueba():
+    """Mitad de los precios por debajo de 1.0 y mitad por encima; mitad FOODS y mitad HOBBIES."""
+    return {"precio_relativo": {"cortes": [1.0], "proporciones": [0.5, 0.5]},
+            "CAT_ID": {"categorias": ["FOODS", "HOBBIES", "HOUSEHOLD"], "proporciones": [0.5, 0.5, 0.0]}}
+
+
 class ModeloQueFalla:
     """Un modelo que siempre lanza un error, para provocar un 500."""
 
@@ -73,6 +80,7 @@ def cliente(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "referencias", referencias_de_prueba())
     monkeypatch.setattr(api, "RUTA_REGISTRO", tmp_path / "predicciones.jsonl")  #---------registro temporal: no ensucia monitoreo/
     monkeypatch.setattr(api, "metricas", api.Metricas())  #---------metricas en cero para cada prueba
+    monkeypatch.setattr(api, "monitor", MonitorDeDeriva(referencia_deriva_de_prueba(), ventana=4))  #---------ventana chica para la prueba
     #---------raise_server_exceptions=False: un error del servicio llega como respuesta 500, como lo veria quien llama
     return TestClient(api.app, raise_server_exceptions=False)
 
@@ -185,3 +193,30 @@ def test_metricas_sin_peticiones(cliente):
         "peticiones": 0, "errores_validacion": 0, "errores_servidor": 0,
         "latencia_p50_ms": None, "latencia_p95_ms": None,
     }
+
+
+def test_deriva_sin_alerta_con_una_ventana_parecida_a_la_referencia(cliente):
+    #---------FOODS a 0.8 y a 1.2 de su promedio (una casilla cada uno), dos FOODS y dos HOBBIES: igual a la referencia
+    #---------(HOBBIES_1_001 no tiene referencias: su precio_relativo queda vacio y no cuenta en el PSI del precio)
+    for item_id, precio in [("FOODS_3_090", 1.0), ("FOODS_3_090", 1.5), ("HOBBIES_1_001", 1.0), ("HOBBIES_1_001", 1.5)]:
+        cliente.post("/predecir", json={**PETICION, "item_id": item_id, "precio": precio})
+    estado = cliente.get("/deriva").json()
+    assert estado["predicciones_en_ventana"] == 4
+    assert estado["alerta"] is False
+
+
+def test_deriva_alerta_con_una_ventana_alejada_de_la_referencia(cliente):
+    #---------una ventana de pura oferta (1.0 / 1.25 = 0.8) y de una sola categoria: lejos de la referencia
+    for _ in range(4):
+        cliente.post("/predecir", json=PETICION)
+    estado = cliente.get("/deriva").json()
+    assert estado["alerta"] is True
+    assert estado["psi"]["precio_relativo"] > estado["umbrales"]["precio_relativo"]
+    assert estado["psi"]["CAT_ID"] > estado["umbrales"]["CAT_ID"]
+
+
+def test_deriva_no_alerta_con_la_ventana_incompleta(cliente):
+    cliente.post("/predecir", json=PETICION)  #---------1 de 4: con tan pocas predicciones el PSI no es confiable
+    estado = cliente.get("/deriva").json()
+    assert estado["predicciones_en_ventana"] == 1
+    assert estado["alerta"] is False

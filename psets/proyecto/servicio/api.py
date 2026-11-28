@@ -23,6 +23,7 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from modelado.pipeline_proyecto import SERIE, columnas_modelo, preparar_peticiones
+from servicio.deriva import MonitorDeDeriva
 
 CARPETA = Path(__file__).resolve().parent
 RUTA_MODELO = Path(os.environ.get("RUTA_MODELO", CARPETA / "modelo.joblib"))
@@ -71,6 +72,12 @@ class Metricas:
 
 
 metricas = Metricas()
+
+#---------Semana 14: el monitor de deriva, con la referencia que guarda python -m monitoreo.deriva_proyecto
+RUTA_REFERENCIA_DERIVA = CARPETA / "referencia_deriva.json"
+monitor = None
+if RUTA_REFERENCIA_DERIVA.exists():
+    monitor = MonitorDeDeriva(json.loads(RUTA_REFERENCIA_DERIVA.read_text()))
 app = FastAPI(title="Demanda diaria por producto y tienda (Walmart M5)")
 
 
@@ -122,6 +129,14 @@ def ver_metricas():
     return metricas.resumen()  #---------metricas de SISTEMA: volumen, errores y latencia
 
 
+@app.get("/deriva")
+def ver_deriva():
+    #---------deriva de DATOS: el PSI de la ventana actual contra entrenamiento, y si hay alerta
+    if monitor is None:
+        raise HTTPException(status_code=503, detail="No hay referencia de deriva: corre python -m monitoreo.deriva_proyecto")
+    return monitor.estado()
+
+
 @app.post("/predecir")
 def predecir(peticion: Peticion):
     if modelo is None:
@@ -137,6 +152,10 @@ def predecir(peticion: Peticion):
     datos = preparar_peticiones(fila, referencias)
     unidades = round(float(modelo.predict(datos[columnas_modelo()])[0]), 2)
     serie_conocida = bool(datos["fecha_lanzamiento"].notna().iloc[0])
+    if monitor is not None:
+        precio_relativo = datos["precio_relativo"].iloc[0]
+        #---------el monitor recibe las features ya calculadas, las mismas que vio el modelo
+        monitor.registrar(None if pd.isna(precio_relativo) else float(precio_relativo), datos["CAT_ID"].iloc[0])
     id_prediccion = uuid.uuid4().hex  #---------identificador unico de esta prediccion
 
     #---------el registro guarda la entrada completa: (fecha, item_id, store_id) es la llave para unirla

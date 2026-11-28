@@ -69,6 +69,8 @@ python -m monitoreo.simular_ventas
 python -m monitoreo.desempeno
 ```
 
+`GET /deriva` compara las últimas 1,000 predicciones con el entrenamiento: devuelve el PSI de `precio_relativo` y de `CAT_ID`, y si hay alerta. Su referencia la guarda `python -m monitoreo.deriva_proyecto`, que también simula derivas de datos y conceptuales para elegir los umbrales (correrlo antes de construir la imagen).
+
 Qué se vigila, de dónde sale y con qué umbral alerta está en [`docs/monitoreo.md`](docs/monitoreo.md).
 
 **Pruebas.** `pytest psets/proyecto -v`, desde la raíz del fork, corre las pruebas del pipeline (`modelado/test_pipeline_proyecto.py`), las del servicio (`servicio/test_api.py`) y las del monitoreo (`monitoreo/test_desempeno.py`), con un modelo y unas referencias de prueba. GitHub Actions las corre en cada push.

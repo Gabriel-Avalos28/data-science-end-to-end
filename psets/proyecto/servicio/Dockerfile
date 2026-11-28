@@ -14,6 +14,8 @@ RUN pip install --no-cache-dir -r servicio/requirements.txt
 COPY modelado/pipeline_proyecto.py modelado/
 #---------Semana 13: la imagen lleva el modelo Y su numero de version, sin depender del servidor de MLflow
 COPY servicio/api.py servicio/modelo.joblib servicio/modelo_version.txt servicio/referencias.csv servicio/
+#---------Semana 14: el monitor de deriva y su referencia (la guarda python -m monitoreo.deriva_proyecto)
+COPY servicio/deriva.py servicio/referencia_deriva.json servicio/
 EXPOSE 8000
 
 # 0.0.0.0: escucha en todas las interfaces del contenedor, no solo en su propio localhost.

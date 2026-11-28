@@ -64,3 +64,4 @@ for _ in range(5):
 pd.DataFrame(ventas).to_csv(RUTA_VENTAS, index=False)
 print(f"{len(ventas)} predicciones del {DESDE} al {HASTA} en {RUTA_REGISTRO.name}, ventas reales en {RUTA_VENTAS.name}")
 print("Metricas del sistema:", cliente.get("/metricas").json())
+print("Deriva de datos (ultimas predicciones):", cliente.get("/deriva").json())  #---------Semana 14: el monitor, con dias reales de 2016
