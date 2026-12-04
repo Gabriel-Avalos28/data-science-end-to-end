@@ -5,7 +5,7 @@ consultando M5.OBT.OBT_SALES en Snowflake; aqui se arma con la misma OBT exporta
 data/processed/obt_sales.csv.gz, con las mismas funciones de seleccion. Que sea la misma muestra se
 comprueba con la huella SHA-256 del contenido: tiene que dar HUELLA_DECISION (5870b6acd9c0...).
 
-Se corre desde psets/proyecto/ (DuckDB lee las 59 millones de filas dos veces; tarda unos 15 minutos):
+Se corre desde psets/proyecto/ (DuckDB lee las 59 millones de filas dos veces; tarda unos 4 minutos):
 
     python -m modelado.muestra_proyecto
 
