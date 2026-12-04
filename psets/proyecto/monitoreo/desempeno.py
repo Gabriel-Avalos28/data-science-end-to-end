@@ -1,12 +1,12 @@
-"""El desempeno del modelo en produccion: une cada prediccion del registro con las unidades
-que de verdad se vendieron, y calcula la metrica de la Semana 11 por semana y por version.
-Se corre desde psets/proyecto/:
+"""El desempeno del modelo en produccion: une cada serie pronosticada del registro con las unidades
+que de verdad se vendieron en su semana, y calcula las metricas del PSet 3 por semana y por version.
+Se corre desde psets/proyecto/, despues de python -m monitoreo.simular_ventas:
 
     python -m monitoreo.desempeno
 
-La verdad de este proyecto llega rapido: las ventas de un dia se conocen al cierre de ese dia.
-Mientras tanto (o para las predicciones de dias futuros), el reporte tambien muestra dos
-metricas que se calculan sin la verdad, en el momento de predecir.
+La verdad llega una semana despues del pronostico: las ventas de la semana se conocen el domingo.
+Mientras tanto, el reporte muestra lo que se puede vigilar sin la verdad (la escala de los pronosticos
+y cuantas series quedaron fuera del lote).
 """
 
 from pathlib import Path
@@ -14,56 +14,70 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from modelado.pipeline_proyecto import costo_stock
+from modelado import config_proyecto as config
+from modelado.pipeline_proyecto import metricas
 
 CARPETA = Path(__file__).resolve().parent
-COSTO_REFERENCIA = 3.0457     # costo de stock de la version 1 en la prueba de 2016 (Semana 13, sesion 1)
-PROMEDIO_REFERENCIA = 1.44    # unidades vendidas por dia-producto en entrenamiento (antes de 2016): la escala de las predicciones
-LLAVE = ["fecha", "item_id", "store_id"]
+LLAVE = ["fecha_origen", "item_id", "store_id"]
+REFERENCIA = config.PRUEBA_PSET3["champion"]  # las metricas de prueba de la decision del PSet 3
 
 
 def unir_con_la_verdad(predicciones, ventas):
-    """Cada prediccion con las unidades vendidas ese dia, en ese producto y esa tienda."""
-    #---------la llave es (fecha, producto, tienda): es lo que reporta el sistema de ventas
-    datos = pd.merge(predicciones, ventas, on=LLAVE, how="inner")
-    datos["semana"] = pd.to_datetime(datos["fecha"]).dt.to_period("W").dt.start_time.dt.date  #---------el lunes de la semana
-    return datos
+    """Cada serie pronosticada con las unidades vendidas en la semana de su origen, en ese producto y tienda."""
+    return pd.merge(predicciones, ventas, on=LLAVE, how="inner")
 
 
 def desempeno_por_semana(datos):
-    """MAE y costo de stock por semana y por version: las metricas de MODELO (necesitan la verdad)."""
+    """Por semana y version: las metricas de MODELO del PSet 3 (necesitan la verdad), las del punto de
+    reorden y las de la regla (ventas_28d / 4) sobre las mismas series, para saber si el modelo se gana su lugar."""
     filas = []
-    for (semana, version), grupo in datos.groupby(["semana", "version_modelo"]):
+    for (fecha, version), g in datos.groupby(["fecha_origen", "version_modelo"]):
+        sub = g.rename(columns={"unidades": "y"})
+        modelo, regla = metricas(sub, g["unidades_semana"]), metricas(sub, g["ventas_28d"] / 4)
         filas.append({
-            "semana": semana, "version": version, "predicciones": len(grupo),
-            "mae": round(float(np.mean(np.abs(grupo["unidades"] - grupo["unidades_estimadas"]))), 4),
-            "costo_stock": round(float(costo_stock(grupo["unidades"], grupo["unidades_estimadas"])), 4),  #---------la metrica del negocio (Semana 11)
+            "fecha_origen": fecha, "version": str(version), "series": len(g),
+            **{k: round(v, 4) for k, v in modelo.items()},
+            "servicio": round(float((g["unidades"] <= g["punto_de_reorden"]).mean()), 4),  # semanas cubiertas
+            "exceso_usd": round(float((np.maximum(g["punto_de_reorden"] - g["unidades"], 0) * g["precio"]).mean()), 4),
+            "wrmsse_regla": round(regla["wrmsse"], 4),
         })
-    tabla = pd.DataFrame(filas).set_index(["semana", "version"])
-    tabla["veces_la_referencia"] = (tabla["costo_stock"] / COSTO_REFERENCIA).round(2)
+    tabla = pd.DataFrame(filas).set_index(["fecha_origen", "version"])
+    tabla["veces_la_referencia"] = (tabla["wrmsse"] / REFERENCIA["wrmsse"]).round(2)
     return tabla
+
+
+def desempeno_total(datos):
+    """Las mismas metricas sobre todas las semanas juntas, por version."""
+    filas = {}
+    for version, g in datos.groupby("version_modelo"):
+        m = metricas(g.rename(columns={"unidades": "y"}), g["unidades_semana"])
+        filas[str(version)] = {**m, "servicio": float((g["unidades"] <= g["punto_de_reorden"]).mean()),
+                               "exceso_usd": float((np.maximum(g["punto_de_reorden"] - g["unidades"], 0) * g["precio"]).mean())}
+    return pd.DataFrame(filas).T
 
 
 def indicadores_sin_verdad(predicciones):
-    """Lo que se puede vigilar el mismo dia, sin esperar las ventas: la escala de las predicciones
-    (deriva de las predicciones) y que fraccion de las peticiones son de productos sin referencias."""
-    predicciones = predicciones.copy()
-    predicciones["semana"] = pd.to_datetime(predicciones["fecha"]).dt.to_period("W").dt.start_time.dt.date
-    tabla = predicciones.groupby(["semana", "version_modelo"]).agg(
-        promedio_estimado=("unidades_estimadas", "mean"),           #---------si se mueve mucho, cambio el modelo o los datos que llegan
-        series_desconocidas=("serie_conocida", lambda s: 1 - s.mean()),  #---------productos nuevos: sus features se imputan
+    """Lo que se vigila el mismo lunes, sin esperar las ventas: cuantas series, la escala del pronostico
+    (si se mueve mucho, cambio el modelo o los datos que llegan) y el punto de reorden promedio."""
+    return predicciones.groupby(["fecha_origen", "version_modelo"]).agg(
+        series=("item_id", "size"),
+        promedio_estimado=("unidades_semana", "mean"),
+        promedio_reorden=("punto_de_reorden", "mean"),
     ).round(4)
-    return tabla
 
 
 if __name__ == "__main__":
-    predicciones = pd.read_json(CARPETA / "predicciones.jsonl", lines=True, dtype={"fecha": str, "version_modelo": str})
-    ventas = pd.read_csv(CARPETA / "ventas_reales.csv")
+    predicciones = pd.read_json(CARPETA / "predicciones.jsonl", lines=True,
+                                dtype={"fecha_origen": str, "version_modelo": str})
+    ventas = pd.read_csv(CARPETA / "ventas_reales.csv", dtype={"fecha_origen": str})
     datos = unir_con_la_verdad(predicciones, ventas)
-    print(f"{len(predicciones)} predicciones en el registro, {len(datos)} unidas con sus ventas reales\n")
+    pd.set_option("display.width", 200)
+    print(f"{len(predicciones):,} series pronosticadas en el registro, {len(datos):,} unidas con sus ventas reales\n")
     print("Metricas de modelo, por semana y version (necesitan la verdad):")
     print(desempeno_por_semana(datos).to_string())
-    print(f"\nMetricas sin la verdad, por semana y version (referencia: {PROMEDIO_REFERENCIA} unidades por dia-producto):")
+    print("\nTodas las semanas juntas, por version:")
+    print(desempeno_total(datos).round(6).to_string())
+    print(f"Referencia, prueba del PSet 3 (corrida {config.RUN_ID_DECISION}): "
+          + ", ".join(f"{k} {v}" for k, v in REFERENCIA.items()))
+    print("\nSin la verdad, por semana y version:")
     print(indicadores_sin_verdad(predicciones).to_string())
-    print("\nPromedio real vendido por semana (para comparar con el estimado):")
-    print(datos.groupby("semana")["unidades"].mean().round(4).to_string())

@@ -17,6 +17,8 @@ pyspark==3.5.3
 kafka-python==2.0.2
 matplotlib==3.9.2
 scikit-learn==1.5.2
+# El modelo del proyecto (PSet 3 del grupo): LightGBM. Probada con el resto de este archivo en Python 3.11, pip check sin conflictos.
+lightgbm==4.7.0
 ipykernel==6.29.5
 jupyterlab==4.2.5
 # Registro de experimentos (Semana 11). Probada con el resto de este archivo en Python 3.11, pip check sin conflictos.

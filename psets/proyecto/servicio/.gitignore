@@ -1,4 +1,4 @@
-# Los regenera python servicio/exportar_modelo.py (modelo.joblib y modelo_version.txt ya estan
-# en el .gitignore de la raiz).
-referencias.csv
+# Los regenera python -m servicio.exportar_modelo (modelo.joblib y modelo_version.txt ya estan
+# en el .gitignore de la raiz) y python -m monitoreo.deriva_proyecto (la referencia de deriva).
+cuantiles.json
 referencia_deriva.json

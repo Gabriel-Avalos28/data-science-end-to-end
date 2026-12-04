@@ -1,151 +1,161 @@
-"""Pruebas de pipeline_proyecto.py. Se corren desde la raiz del fork con:
+"""Pruebas del modelo del proyecto. Se corren desde la raiz del fork con:
 
     pytest psets/proyecto -v
 
-No leen la muestra de data/ ni de la Semana 9: en GitHub Actions ese archivo no
-existe. Cada prueba arma sus propias ventas, escritas a mano.
+No leen datos: en GitHub Actions no hay muestra. Arman una tabla diaria pequena con el esquema de la
+OBT (dos series, los 1,941 dias) y revisan con numeros hechos a mano las metricas, la regla, la
+ausencia de fuga en las features y que el modelo final es el de la decision del PSet 3.
 """
 
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.dummy import DummyRegressor
-from sklearn.pipeline import Pipeline
 
-from modelado.pipeline_proyecto import (
-    CORTE,
-    FUGAS,
-    OBJETIVO,
-    agregar_calendario,
-    agregar_features,
-    columnas_modelo,
-    costo_stock,
-    dividir_por_fecha,
-    precio_promedio_por_serie,
-    preparacion,
-    preparar_peticiones,
-    referencias_por_serie,
-)
+from modelado import config_proyecto as config
+from modelado.features_proyecto import FEATURES, construir_tabla_semanal
+from modelado.muestra_proyecto import huella, huella_parquet, normalizar_tipos, seleccionar_muestra
+from modelado.pipeline_proyecto import (DIA_1, FUGAS, HIPERPARAMETROS_CAMPEON, ReglaMediaMovil, d_num_de_fecha,
+                                        dividir, es_origen_valido, features_de_lote, fecha_de_d_num, inventario,
+                                        metricas, modelo_final, punto_de_reorden, sesgo, wape, wrmsse)
+
+SERIES = [("FOODS_3_001", "CA_1"), ("HOBBIES_1_002", "TX_2")]
 
 
-def ventas_de_prueba():
-    """Cinco dias de ventas, con las columnas de la muestra: dos productos en dos tiendas,
-    uno antes del lanzamiento y dos dias de 2016 (prueba)."""
-    return pd.DataFrame({
-        "DATE": ["2015-03-01", "2015-03-10", "2015-12-31", "2016-01-01", "2016-02-15"],
-        "ITEM_ID": ["FOODS_1_001", "FOODS_1_001", "HOBBIES_1_002", "FOODS_1_001", "HOBBIES_1_002"],
-        "STORE_ID": ["CA_1", "CA_1", "TX_2", "CA_1", "TX_2"],
-        "CAT_ID": ["FOODS", "FOODS", "HOBBIES", "FOODS", "HOBBIES"],
-        "WEEKDAY": ["Sunday", "Tuesday", "Thursday", "Friday", "Monday"],
-        "SELL_PRICE": [5.0, 4.5, 10.0, 5.5, 8.0],
-        "IS_WEEKEND": [True, False, False, False, False],
-        "IS_EVENT_DAY": [False, False, True, True, False],
-        "IS_SNAP": [True, True, False, True, True],  # el calendario real: CA del 1 al 10, TX el 15
-        "IS_PRE_LAUNCH": [False, False, False, False, False],
-        "fecha_lanzamiento": ["2015-03-01", "2015-03-01", "2014-12-31", "2015-03-01", "2014-12-31"],
-        "precio_promedio": [5.0, 5.0, 10.0, 5.0, 10.0],
-        "UNITS": [3, 1, 0, 2, 4],
-        "REVENUE": [15.0, 4.5, 0.0, 11.0, 32.0],
-        "IS_SALES_SPIKE": [False, False, False, False, True],
-        "IS_SUSPECTED_STOCKOUT": [False, False, True, False, False],
-    })
+def diario_sintetico(semilla=0, lanzamiento=(1, 300)):
+    """Dos series con todos los dias del M5, ventas al azar y la segunda lanzada en el dia 300."""
+    rng = np.random.default_rng(semilla)
+    filas = []
+    for (item, tienda), lanza in zip(SERIES, lanzamiento):
+        d = np.arange(1, config.D_FIN + 1)
+        pre = d < lanza
+        unidades = np.where(pre, 0, rng.poisson(3, len(d)))
+        precio = np.where(pre, np.nan, 2.5)
+        filas.append(pd.DataFrame({
+            "item_id": item, "store_id": tienda, "dept_id": item.rsplit("_", 1)[0], "cat_id": item.split("_")[0],
+            "state_id": tienda.split("_")[0], "d_num": d, "date": DIA_1 + pd.to_timedelta(d - 1, unit="D"),
+            "units": unidades, "sell_price": precio, "revenue": unidades * precio, "is_pre_launch": pre,
+            "is_event_day": d % 30 == 0, "is_snap": (d % 30) < 10, "is_christmas_closed": False,
+            "event_type_1": np.where(d % 30 == 0, "National", None), "event_type_2": None,
+            "month": (DIA_1 + pd.to_timedelta(d - 1, unit="D")).month,
+            "wm_week_of_year": ((d - 1) // 7) % 52 + 1,
+            "is_suspected_stockout_conservative": False, "is_suspected_stockout_nb": False,
+        }))
+    return pd.concat(filas, ignore_index=True)
 
 
-def test_el_objetivo_y_las_fugas_no_llegan_al_modelo():
-    columnas = columnas_modelo()
-    assert OBJETIVO not in columnas
-    assert not set(FUGAS) & set(columnas)
-    assert "ITEM_ID" not in columnas
-
-    X_ent, X_prueba, _, _ = dividir_por_fecha(agregar_features(ventas_de_prueba()))
-    assert list(X_ent.columns) == columnas
-    assert list(X_prueba.columns) == columnas
-
-
-def test_features_calculadas_a_mano():
-    datos = agregar_features(ventas_de_prueba())
-    # 2015-03-10 menos 2015-03-01: 9 dias a la venta. 4.5 / 5.0 = 0.9 (10% mas barato).
-    assert datos.loc[1, "dias_desde_lanzamiento"] == 9
-    assert datos.loc[1, "precio_relativo"] == pytest.approx(0.9)
-    # El dia del lanzamiento lleva 0 dias, y 2014-12-31 a 2015-12-31 es un anio (365 dias).
-    assert datos.loc[0, "dias_desde_lanzamiento"] == 0
-    assert datos.loc[2, "dias_desde_lanzamiento"] == 365
-    # Las banderas pasan de True/False a 1/0.
-    assert datos["IS_WEEKEND"].tolist() == [1, 0, 0, 0, 0]
+# ---------- Metricas, con numeros a mano ----------
+def test_wrmsse_wape_y_sesgo_a_mano():
+    # Serie a: errores 1 y 1 con escala 1 -> rmsse 1. Serie b: errores 2 y 2 con escala 4 -> rmsse 1.
+    # Con pesos 3 y 1, wrmsse = 0.75 * 1 + 0.25 * 1 = 1. Si la serie b no falla, wrmsse = 0.75.
+    y = [1, 1, 4, 4]
+    serie = ["a", "a", "b", "b"]
+    assert wrmsse(y, [2, 0, 6, 2], [1, 1, 4, 4], [3, 0, 1, 0], serie) == pytest.approx(1.0)
+    assert wrmsse(y, [2, 0, 4, 4], [1, 1, 4, 4], [3, 0, 1, 0], serie) == pytest.approx(0.75)
+    assert wape([10, 10], [8, 13]) == pytest.approx(5 / 20)    # |2| + |3| sobre 20
+    assert sesgo([10, 10], [8, 13]) == pytest.approx(1 / 20)   # pronostica 21 por 20: +5%
 
 
-def test_agregar_features_no_modifica_la_entrada():
-    ventas = ventas_de_prueba()
-    agregar_features(ventas)
-    assert "precio_relativo" not in ventas.columns
-    assert ventas["IS_WEEKEND"].dtype == bool
+def test_punto_de_reorden_y_costo_del_inventario():
+    # pred 10, escala 4 (sigma 2), cuantil 1.5 -> punto de reorden 13.
+    assert punto_de_reorden([10], [4], [1.5])[0] == pytest.approx(13.0)
+    r = inventario(y=[12, 15], pred=[10, 10], escala=[4, 4], precio=[2, 2], segmento=["X", "X"], cuantiles={"X": 1.5})
+    assert r["servicio"] == pytest.approx(0.5)              # 12 <= 13 se cubre; 15 > 13 no
+    assert r["exceso_usd"] == pytest.approx((1 * 2 + 0) / 2)    # sobra 1 unidad a 2 USD en la primera fila
+    assert r["faltante_usd"] == pytest.approx((0 + 2 * 2) / 2)  # faltan 2 unidades a 2 USD en la segunda
 
 
-def test_precio_promedio_no_mira_el_futuro():
-    ventas = ventas_de_prueba()
-    # Un precio absurdo en 2016 y un dia antes del lanzamiento: ninguno debe entrar al promedio.
-    ventas.loc[3, "SELL_PRICE"] = 1000.0
-    antes = ventas.iloc[[0]].assign(DATE="2015-02-01", SELL_PRICE=500.0, IS_PRE_LAUNCH=True)
-    ventas = pd.concat([ventas, antes], ignore_index=True)
-
-    promedio = precio_promedio_por_serie(ventas, corte=CORTE)
-    assert promedio.loc[("FOODS_1_001", "CA_1")] == pytest.approx((5.0 + 4.5) / 2)
-    assert promedio.loc[("HOBBIES_1_002", "TX_2")] == pytest.approx(10.0)
+def test_la_regla_es_las_ventas_de_28_dias_entre_4():
+    X = pd.DataFrame({"ventas_28d": [0.0, 8.0, 30.0]})
+    assert list(ReglaMediaMovil().fit(X).predict(X)) == [0.0, 2.0, 7.5]
 
 
-def test_division_por_fecha_sin_dias_del_futuro_en_entrenamiento():
-    datos = agregar_features(ventas_de_prueba())
-    X_ent, X_prueba, y_ent, y_prueba = dividir_por_fecha(datos, corte=CORTE)
-    assert datos.loc[X_ent.index, "DATE"].max() < CORTE
-    assert datos.loc[X_prueba.index, "DATE"].min() >= CORTE
-    assert len(X_ent) + len(X_prueba) == len(datos)
-    assert y_ent.tolist() == [3, 1, 0]
+# ---------- El modelo de la decision ----------
+def test_modelo_final_es_el_de_la_decision():
+    """Si alguien cambia un hiperparametro, el modelo servido deja de ser la corrida 99727a2e... del PSet 3."""
+    lgbm = modelo_final().named_steps["modelo"].regresor
+    assert lgbm.get_params()["objective"] == "poisson"
+    assert lgbm.get_params()["n_estimators"] == 975
+    assert lgbm.get_params()["num_leaves"] == 52
+    assert lgbm.get_params()["min_child_samples"] == 146
+    assert lgbm.get_params()["learning_rate"] == pytest.approx(0.04194157179091932)
+    assert {k: lgbm.get_params()[k] for k in HIPERPARAMETROS_CAMPEON} == HIPERPARAMETROS_CAMPEON
+    assert config.RUN_ID_DECISION == "99727a2e225644c2a3c778adc6b1bfa4"
 
 
-def test_preparacion_acepta_categoria_nueva_y_precio_vacio():
-    datos = agregar_features(ventas_de_prueba())
-    X_ent, _, y_ent, _ = dividir_por_fecha(datos)
-    modelo = Pipeline([("preparar", preparacion()), ("modelo", DummyRegressor(strategy="mean"))])
-    modelo.fit(X_ent, y_ent)
-
-    # Una tienda y un dia que no vio al entrenar, y un producto lanzado en 2016 sin
-    # precio promedio de entrenamiento (precio_relativo vacio).
-    nuevo = datos.iloc[[4]].copy()
-    nuevo["STORE_ID"] = "NY_1"
-    nuevo["WEEKDAY"] = "Wednesday"
-    nuevo["precio_relativo"] = np.nan
-    listo = modelo.named_steps["preparar"].transform(nuevo[columnas_modelo()])
-    assert listo.shape[1] == modelo.named_steps["preparar"].transform(X_ent).shape[1]
-    assert not np.isnan(listo).any()
-    assert len(modelo.predict(nuevo[columnas_modelo()])) == 1
+def test_el_objetivo_y_las_columnas_de_control_no_llegan_al_modelo():
+    assert not set(FUGAS) & set(FEATURES)
+    tabla = construir_tabla_semanal(diario_sintetico())
+    modelo = modelo_final().set_params(modelo__regresor__n_estimators=5)
+    modelo.fit(tabla[FEATURES], tabla["y"])
+    usadas = set(modelo.named_steps["prep"].feature_names_in_)
+    assert usadas == set(FEATURES)
+    assert (modelo.predict(tabla[FEATURES]) >= 0).all()  # la demanda nunca sale negativa
 
 
-def test_costo_stock_castiga_mas_lo_que_falta():
-    # Faltan 2 unidades (2 * 3 = 6) y sobran 2 (2 * 1 = 2): promedio (6 + 2) / 2 = 4.
-    assert costo_stock([5, 1], [3, 3]) == pytest.approx(4.0)
-    assert costo_stock([4, 0], [4, 0]) == 0
-    # Quedarse corto por 1 cuesta mas que pasarse por 1.
-    assert costo_stock([2], [1]) > costo_stock([2], [3])
+# ---------- Las features ----------
+def test_las_features_no_miran_la_semana_que_pronostican():
+    """Cambiar las ventas desde el origen en adelante cambia y, pero ninguna feature."""
+    diario = diario_sintetico()
+    origen = 1914
+    futuro = diario.copy()
+    futuro.loc[futuro["d_num"] >= origen, "units"] *= 10
+    antes, despues = features_de_lote(diario, origen), features_de_lote(futuro, origen)
+    pd.testing.assert_frame_equal(antes[FEATURES], despues[FEATURES])
+    assert (despues["y"] > antes["y"]).all()
 
 
-def test_calendario_reproduce_las_columnas_del_archivo():
-    ventas = ventas_de_prueba()
-    calculado = agregar_calendario(ventas[["DATE", "ITEM_ID", "STORE_ID"]])
-    assert calculado["WEEKDAY"].tolist() == ventas["WEEKDAY"].tolist()
-    assert calculado["IS_WEEKEND"].tolist() == ventas["IS_WEEKEND"].tolist()
-    assert calculado["CAT_ID"].tolist() == ventas["CAT_ID"].tolist()
-    # SNAP: CA del 1 al 10; TX el 15 si y el 31 no; WI el 2 si y el 1 no.
-    snap = agregar_calendario(pd.DataFrame({
-        "DATE": ["2016-03-10", "2016-03-11", "2016-03-15", "2016-03-31", "2016-03-02", "2016-03-01"],
-        "ITEM_ID": ["FOODS_1_001"] * 6,
-        "STORE_ID": ["CA_1", "CA_1", "TX_2", "TX_2", "WI_3", "WI_3"],
-    }))
-    assert snap["IS_SNAP"].tolist() == [True, False, True, False, True, False]
+def test_una_serie_sin_8_semanas_de_historia_no_tiene_fila():
+    # La segunda serie se lanza en el dia 1,900: en el origen 1,914 lleva 2 semanas.
+    tabla = features_de_lote(diario_sintetico(lanzamiento=(1, 1900)), 1914)
+    assert list(tabla["item_id"]) == ["FOODS_3_001"]
 
 
-def test_preparar_peticiones_da_las_mismas_features_que_el_entrenamiento():
-    ventas = ventas_de_prueba()
-    entrenamiento = agregar_features(ventas)
-    peticiones = ventas[["DATE", "ITEM_ID", "STORE_ID", "SELL_PRICE", "IS_EVENT_DAY"]]
-    servicio = preparar_peticiones(peticiones, referencias_por_serie(ventas))
-    pd.testing.assert_frame_equal(servicio[columnas_modelo()], entrenamiento[columnas_modelo()])
+def test_la_prueba_son_los_4_origenes_finales_y_nada_de_ella_entrena():
+    desarrollo, prueba = dividir(construir_tabla_semanal(diario_sintetico()))
+    assert sorted(prueba["origen"].unique()) == [1914, 1921, 1928, 1935]
+    assert desarrollo["origen"].max() < config.D_PRUEBA_INI
+
+
+def test_fechas_y_origenes_de_la_rejilla():
+    assert d_num_de_fecha("2016-04-25") == 1914
+    assert fecha_de_d_num(1935) == pd.Timestamp("2016-05-16")
+    assert es_origen_valido(1914) and es_origen_valido(1186)
+    assert not es_origen_valido(1915)   # martes
+    assert not es_origen_valido(1942)   # su semana no esta en los datos
+
+
+# ---------- La muestra ----------
+def test_la_huella_no_depende_del_orden_ni_del_momento_de_carga():
+    diario = diario_sintetico().head(50)
+    diario["wm_yr_wk"] = 11101
+    otras = {c: 0 for c in ["date_key", "wm_fiscal_year", "week_seq", "wday", "day_of_month", "quarter",
+                            "year", "n_events", "week_idx"]}
+    obt = diario.assign(**otras, d="d_1", weekday="Monday", event_name_1=None, event_name_2=None,
+                        is_weekend=False, is_store_closed=False, date_ly_364=diario["date"], date_key_ly_364=None, is_sales_spike=False,
+                        _loaded_at=pd.Timestamp("2026-01-01"))
+    a = normalizar_tipos(obt.copy())
+    b = normalizar_tipos(obt.sample(frac=1, random_state=1).assign(_loaded_at=pd.Timestamp("2026-06-01")))
+    assert huella(a) == huella(b)
+    c = normalizar_tipos(obt.assign(units=obt["units"] + 1))
+    assert huella(a) != huella(c)
+
+
+def test_la_huella_del_parquet_leido_por_columnas_es_la_de_la_tabla(tmp_path):
+    diario = diario_sintetico().head(50)
+    otras = {c: 0 for c in ["date_key", "wm_yr_wk", "wm_fiscal_year", "week_seq", "wday", "day_of_month",
+                            "quarter", "year", "n_events", "week_idx"]}
+    obt = normalizar_tipos(diario.assign(**otras, d="d_1", weekday="Monday", event_name_1=None, event_name_2=None,
+                                         is_weekend=False, is_store_closed=False, date_ly_364=diario["date"],
+                                         date_key_ly_364=None, is_sales_spike=False,
+                                         _loaded_at=pd.Timestamp("2026-01-01")))
+    obt.to_parquet(tmp_path / "muestra.parquet", index=False)
+    assert huella_parquet(tmp_path / "muestra.parquet") == huella(obt)
+
+
+def test_la_muestra_respeta_los_estratos_de_tienda_y_categoria():
+    ingresos = pd.DataFrame({"item_id": [f"FOODS_1_{i:03d}" for i in range(8)] + [f"HOBBIES_1_{i:03d}" for i in range(2)],
+                             "store_id": "CA_1", "cat_id": ["FOODS"] * 8 + ["HOBBIES"] * 2,
+                             "ingreso": [10.0] * 10})
+    muestra = seleccionar_muestra(ingresos, n_series=5, semilla=42, umbral=1.0)
+    assert len(muestra) == 5
+    assert muestra["cat_id"].value_counts().to_dict() == {"FOODS": 4, "HOBBIES": 1}  # 80% y 20%, como la clase A

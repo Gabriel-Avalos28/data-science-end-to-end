@@ -1,86 +1,76 @@
-# Monitoreo del modelo de demanda
+# Monitoreo del modelo de demanda semanal
 
-El modelo `pronostico-ventas-tiendas` (versión 1 en `produccion`, ver [`despliegue.md`](despliegue.md)) se sirve por lotes cada noche y también con el servicio de `servicio/`. Se vigilan dos tipos de métricas:
+El modelo `m5-forecast-modelo` (versión 1 con el alias `champion`, ver [`despliegue.md`](despliegue.md)) pronostica cada lunes, en un lote, las unidades de la semana y el punto de reorden de las 3,000 series. Se vigilan dos tipos de métricas:
 
-- **Métricas de sistema:** si el servicio responde, qué tan rápido y con qué errores. Se conocen al instante y salen de `/metricas`.
-- **Métricas de modelo:** si las predicciones aciertan. Necesitan las ventas reales, que llegan al cierre de cada día. Mientras tanto se miran indicadores que no necesitan la verdad.
+- **Métricas de sistema:** si el servicio responde, qué tan rápido y con qué errores. Se conocen al instante y salen de `/metricas` y `/salud`.
+- **Métricas de modelo:** si los pronósticos aciertan. Necesitan las ventas reales de la semana, que se conocen el domingo, así que llegan **una semana después** del pronóstico. Mientras tanto se miran indicadores que no necesitan la verdad: la deriva de las features (`/deriva`) y la escala de los pronósticos.
 
-Cada predicción queda en `monitoreo/predicciones.jsonl`, con `id_prediccion`, `momento`, `version_modelo`, la entrada (`fecha`, `item_id`, `store_id`, `precio`, `es_dia_de_evento`) y la salida (`unidades_estimadas`, `serie_conocida`). Las ventas reales llegan por producto, tienda y día, así que la llave para unirlas con la predicción es `(fecha, item_id, store_id)`, y está completa en el registro. [`monitoreo/desempeno.py`](../monitoreo/desempeno.py) hace esa unión.
+Cada serie pronosticada queda en `monitoreo/predicciones.jsonl`, con `id_lote`, `momento`, `version_modelo`, la llave (`fecha_origen`, `item_id`, `store_id`), la salida (`unidades_semana`, `punto_de_reorden`) y lo que hace falta para calcular las métricas del PSet 3 sin volver a armar features (`dept_id`, `_escala`, `_peso`, `precio`, `ventas_28d`, `precio_rel_91d`, `n_dias_snap`). Las ventas reales llegan por producto, tienda y semana, así que la llave para unirlas es `(fecha_origen, item_id, store_id)`. [`monitoreo/desempeno.py`](../monitoreo/desempeno.py) hace esa unión.
 
 ## Qué se vigila
 
 | Métrica | Tipo | De dónde sale | Cuándo se conoce | Alerta si |
 |---|---|---|---|---|
-| Latencia p95 de `/predecir` | Sistema | `/metricas` (middleware de `servicio/api.py`) | Al instante | p95 > 100 ms durante 5 minutos (en la simulación, p50 36 ms y p95 44 ms) |
-| Errores de servidor (500 o más, incluye 503 sin modelo) | Sistema | `/metricas` | Al instante | Cualquier error: el problema es nuestro |
-| Errores de validación (422) | Sistema (calidad de los datos que llegan) | `/metricas` | Al instante | Más del 1% de las peticiones: alguien llama con un formato viejo o roto |
-| Modelo cargado | Sistema | `/salud` (`modelo_cargado`, `version_modelo`) | Al instante | `modelo_cargado` es `false`, o `version_modelo` no es la que tiene el alias `produccion` |
-| Filas del lote nocturno | Sistema | La tabla que deja el lote | Al terminar el lote | Menos de 30,490 series: el lote quedó incompleto |
-| Unidades estimadas promedio por día-producto | Modelo, indirecta (deriva de las predicciones) | `monitoreo/predicciones.jsonl` | El mismo día | Fuera de ±20% de 1.44 (el promedio vendido en entrenamiento) en una semana |
-| Fracción de series sin referencias (`serie_conocida = false`) | Modelo, indirecta (calidad de la entrada) | `monitoreo/predicciones.jsonl` | El mismo día | Más del 1%: productos nuevos, con features imputadas |
-| Costo de stock por semana y por versión | **Modelo (la métrica del negocio)** | `monitoreo/desempeno.py` (registro + ventas reales) | Al día siguiente (cierre de ventas del día) | Más de 1.25 veces la referencia (3.0457 de la versión 1 en prueba) en una semana |
-| MAE por semana y por versión | Modelo | `monitoreo/desempeno.py` | Al día siguiente | Informativo: no decide solo, porque "siempre 0" gana en MAE (Semana 11) |
-| PSI de `precio_relativo` y de `CAT_ID` (últimas 1,000 predicciones) | Modelo, indirecta (deriva de datos) | `/deriva` (`servicio/deriva.py`) | Al instante, con la ventana llena | PSI de `precio_relativo` > 0.15, o PSI de `CAT_ID` > 0.05 (ver **Deriva**) |
+| Latencia p95 de `/predecir` | Sistema | `/metricas` (middleware de `servicio/api.py`) | Al instante | p95 > 30 s en el lote del lunes: 8 veces lo medido (3.5 s de mediana, 4.6 s de máximo), todavía muy lejos de las 6 horas de margen |
+| Errores de servidor (500 o más, incluye 503 sin modelo, historia o cuantiles) | Sistema | `/metricas` | Al instante | Cualquier error: sin lote no hay pedido |
+| Errores de validación (422) | Sistema (calidad de los lotes que llegan) | `/metricas` | Al instante | Cualquier 422 en el lote del lunes: quien llama manda un día que no es lunes, series repetidas o series que el servicio no conoce |
+| Modelo cargado y versión | Sistema | `/salud` (`modelo_cargado`, `version_modelo`) | Al instante | `modelo_cargado` es `false`, o `version_modelo` no es la del alias `champion` |
+| Series sin pronóstico | Sistema / calidad de la entrada | `/metricas` (`series_sin_pronostico`) y la respuesta del lote | Al instante | Más de 1% del lote (30 series): les falta historia y van con la regla |
+| PSI de `precio_rel_91d`, `ventas_28d` y `dept_id` (ventana: las últimas 3,000 series, un lote) | Modelo, indirecta (deriva de datos) | `/deriva` y `alerta_deriva` en cada respuesta (`servicio/deriva.py`) | Al instante, con el lote | PSI > 0.135, 0.07 o 0.002 (ver **Deriva**) |
+| Promedio pronosticado por serie | Modelo, indirecta (deriva de las predicciones) | `monitoreo/desempeno.py` (sin la verdad) | Al instante | Fuera de ±20% del promedio de las 4 semanas de prueba (17.9 unidades) |
+| WRMSSE por semana y por versión | **Modelo (la métrica de la decisión)** | `monitoreo/desempeno.py` (registro + ventas reales) | Una semana después | Más de 1.25 veces la referencia, 0.7546 (ver [`criterio_retirada.md`](criterio_retirada.md)) |
+| Sesgo por semana | Modelo | `monitoreo/desempeno.py` | Una semana después | Más de 10% (en valor absoluto) |
+| Servicio y `exceso_usd` del punto de reorden por semana | **Modelo (la métrica del negocio)** | `monitoreo/desempeno.py` | Una semana después | Servicio < 0.90, o `exceso_usd` mayor que el de la regla |
+| WRMSSE del modelo contra el de la regla sobre las mismas series | Modelo | `monitoreo/desempeno.py` y `monitoreo/criterio_retirada.py` | Una semana después | El modelo pierde con la regla 4 semanas seguidas |
+| Cobertura del punto de reorden en la comida de las semanas SNAP, por estado | Modelo, por grupo | `monitoreo/criterio_retirada.py` | Una semana después | Menor que 0.90, con 200 series o más, 2 semanas SNAP seguidas |
 
 ## Lo que mostró la simulación
 
-`python -m monitoreo.simular_ventas` pasó por el servicio 3,200 días-producto reales de las últimas 8 semanas de 2016 (400 por semana). Las primeras 4 semanas las sirvió la versión 1 y las últimas 4 la versión 2. Después `python -m monitoreo.desempeno` las unió con las ventas reales:
+`python -m monitoreo.simular_ventas` mandó al servicio, como lo haría el sistema de reabastecimiento, los 4 lotes de prueba de 2016 (los lunes del 25 de abril al 16 de mayo, 3,000 series cada uno) y 5 lotes mal formados a propósito. Después `python -m monitoreo.desempeno` unió las 12,000 series pronosticadas con sus ventas reales:
 
-| Semana | Versión | Costo de stock | Veces la referencia | Promedio estimado | Promedio vendido |
-|---|---|---|---|---|---|
-| 2016-03-28 | 1 | 2.6568 | 0.87 | 1.39 | 1.34 |
-| 2016-04-04 | 1 | 3.2952 | 1.08 | 1.38 | 1.51 |
-| 2016-04-11 | 1 | 2.9411 | 0.97 | 1.35 | 1.35 |
-| 2016-04-18 | 1 | 2.9022 | 0.95 | 1.39 | 1.43 |
-| 2016-04-25 | 2 | 3.2934 | 1.08 | 1.41 | 1.41 |
-| 2016-05-02 | 2 | 3.2290 | 1.06 | 1.54 | 1.48 |
-| 2016-05-09 | 2 | **4.1095** | **1.35** | 1.51 | **1.88** |
-| 2016-05-16 | 2 | 3.0623 | 1.01 | 1.36 | 1.42 |
+| Semana | Versión | WRMSSE | Veces la referencia | Sesgo | Servicio | `exceso_usd` | WRMSSE de la regla |
+|---|---|---|---|---|---|---|---|
+| 2016-04-25 | 1 | 0.6072 | 0.80 | −0.024 | 0.952 | 43.85 | 0.7164 |
+| 2016-05-02 | 1 | 0.6412 | 0.85 | −0.035 | 0.954 | 44.16 | 0.6832 |
+| 2016-05-09 | 1 | 0.6627 | 0.88 | −0.034 | 0.945 | 43.93 | 0.7105 |
+| 2016-05-16 | 1 | 0.6115 | 0.81 | −0.016 | 0.951 | 44.30 | 0.6602 |
+| **Las 4 juntas** | 1 | **0.7546** | | −0.027 | 0.950 | **44.06** | 0.8157 |
 
-Métricas de sistema: 3,205 peticiones, 5 errores de validación (las peticiones mal formadas a propósito), 0 errores de servidor, p50 de 36 ms y p95 de 44 ms.
+Las 4 semanas juntas dan **exactamente las métricas de prueba del PSet 3** (WRMSSE 0.754586, `exceso_usd` 44.0608). Es la prueba de punta a punta de que el servicio arma las mismas features y sirve el mismo modelo que se eligió. El WRMSSE de una semana es menor que el de las 4 juntas porque la escala del error se mide sobre la serie completa; por eso las semanas normales quedan entre 0.80 y 0.88 veces la referencia.
 
-La semana del 9 de mayo cruza el umbral del costo (1.35 veces la referencia), pero ningún indicador sin la verdad lo anticipó: el promedio estimado (1.51) estaba dentro de ±20% de 1.44. Lo que pasó es que esa semana **se vendió más** (1.88 por día-producto). El modelo subestimó, que es el error caro. Solo las ventas reales lo muestran.
-
-En promedio, la versión 1 tuvo un costo de 2.95 en sus 4 semanas y la versión 2 de 3.42. Pero cada una sirvió semanas distintas, así que esa diferencia mezcla la versión con el período. Para comparar dos versiones de verdad, las dos tienen que predecir los mismos días.
+Métricas de sistema de la simulación: 9 peticiones, 5 errores de validación (los lotes mal formados), 0 errores de servidor, 12,000 series pronosticadas y 0 sin pronóstico. Ningún lote alertó por deriva. El modelo le ganó a la regla en las 4 semanas.
 
 ## Deriva
 
-`python -m monitoreo.deriva_proyecto` toma los días de prueba de 2016 (que el modelo no vio) y la versión en producción, y arma ventanas de 1,000 predicciones, del mismo tamaño que la que guarda el monitor del servicio. En cada ventana mide el PSI de dos features contra entrenamiento, y el costo de stock y el MAE del modelo:
+`python -m monitoreo.deriva_proyecto` arma la referencia con las 305,970 filas de entrenamiento y mide el PSI de tres features:
 
-- **`precio_relativo`**: una temporada de ofertas la mueve.
-- **`CAT_ID`**: un cambio en la mezcla de productos que se piden la mueve.
+- **`precio_rel_91d`** (el precio frente a su promedio de 91 días): una ola de promociones la mueve.
+- **`ventas_28d`** (las ventas de las últimas 4 semanas): la feature que más pesa y la base de la regla. Un cambio en el nivel de ventas que llega a la historia la mueve.
+- **`dept_id`**: un cambio en el surtido o en la mezcla de series del lote la mueve.
 
-Las derivas que simula:
+**Las semanas normales.** Cada una de las 104 semanas de entrenamiento, tomada como un lote, da el PSI que se mueve solo por la temporada y el azar. El umbral de cada feature es **1.5 veces el máximo de esas 104 semanas**, así que ninguna semana normal habría alertado:
 
-- **Deriva de datos, ofertas:** los días con el producto en oferta (`precio_relativo < 0.95`) salen 2, 4 u 8 veces más seguido. Son filas reales, así que su venta también es real.
-- **Deriva de datos, hogar:** los productos `HOUSEHOLD` salen 2 o 4 veces más seguido. Pasaría, por ejemplo, si el servicio lo usa un tablero de ese departamento.
-- **Deriva conceptual:** los mismos productos, tiendas, días y precios, pero se vende 10%, 30% o 50% más. Pasaría, por ejemplo, si cierra un competidor cercano.
+| | `precio_rel_91d` | `ventas_28d` | `dept_id` |
+|---|---|---|---|
+| PSI de las 104 semanas normales: promedio (máximo) | 0.0345 (0.0896) | 0.0135 (0.0461) | 0.0001 (0.0007) |
+| **Umbral** (1.5 × máximo) | **0.135** | **0.07** | **0.002** |
 
-| Escenario | PSI `precio_relativo` | PSI `CAT_ID` | Costo de stock | MAE |
-|---|---|---|---|---|
-| Ventanas normales: máximo de 200 (promedio) | 0.1185 (0.0693) | 0.0099 (0.0020) | 3.7501 (3.0163) | 1.7526 (1.4991) |
-| Datos: ofertas ×2 | 0.0760 | 0.0027 | 2.9689 | 1.5011 |
-| Datos: ofertas ×4 | **0.2196** | 0.0057 | 3.1601 | 1.5821 |
-| Datos: ofertas ×8 | **0.5790** | 0.0116 | 3.0712 | 1.5722 |
-| Datos: hogar ×2 | 0.0610 | **0.1198** | 2.8095 | 1.3730 |
-| Datos: hogar ×4 | 0.0666 | **0.4917** | 2.5391 | 1.2414 |
-| Conceptual: +10% de demanda | 0.0751 | 0.0016 | 3.2558 | 1.5709 |
-| Conceptual: +30% de demanda | 0.0751 | 0.0016 | **3.9496** | 1.7823 |
-| Conceptual: +50% de demanda | 0.0751 | 0.0016 | **4.6769** | 2.0104 |
+**Los escenarios**, sobre los 4 lotes reales de prueba (semanas que el modelo no vio). En cada uno se mide lo que ve el servicio el lunes (PSI) y lo que ve el monitoreo el lunes siguiente, con la verdad (WRMSSE y sesgo). Promedio de las 4 semanas:
 
-Las derivas de datos mueven mucho el PSI pero casi no empeoran el modelo: con más productos del hogar el costo incluso baja, porque esos productos venden poco y son más fáciles de predecir. La deriva conceptual hace lo contrario: no mueve el PSI, porque las entradas son las mismas, pero el costo sube de 3.02 a 3.95 con +30% de demanda y a 4.68 con +50%.
+| Escenario | Tipo | PSI precio | PSI ventas 28d | PSI `dept_id` | Semanas con alerta | WRMSSE semanal | Sesgo |
+|---|---|---|---|---|---|---|---|
+| Sin cambio | Ninguna | 0.0838 | 0.0285 | 0.0001 | 0 de 4 | 0.631 | −0.027 |
+| Promociones: 30% de las series bajan su precio 25% | **Datos** | **0.6189** | 0.0285 | 0.0001 | **4 de 4** | 0.653 | −0.056 |
+| Surtido: el lote trae 3 veces más comida | **Datos** | 0.0732 | 0.0682 | **0.2482** | **4 de 4** | 0.617 | −0.030 |
+| La demanda sube 10% con las mismas features | **Conceptual** | 0.0838 | 0.0285 | 0.0001 | 0 de 4 | **0.853** | **−0.116** |
+| La demanda sube 30% con las mismas features | **Conceptual** | 0.0838 | 0.0285 | 0.0001 | 0 de 4 | **1.165** | **−0.252** |
 
-**El umbral.** El PSI del precio se mueve mucho más por azar que el de la categoría: en 200 ventanas normales, sus máximos fueron 0.1185 y 0.0099. Por eso cada feature tiene su propio umbral:
+**Así se distinguen las dos derivas.** La deriva de **datos** mueve el PSI y casi no mueve el error: con las promociones el WRMSSE sube de 0.631 a 0.653, y con más comida incluso baja. La alerta avisa el mismo lunes que los lotes ya no se parecen al entrenamiento, y la respuesta es **revisar**, no reentrenar de inmediato. La deriva **conceptual** hace lo contrario: las entradas son las mismas, así que el PSI no se mueve (0 alertas), pero el error sube 35% con +10% de demanda y 85% con +30%, y el sesgo pasa de −3% a −12% y −25%: el modelo se queda corto. Eso solo lo ven el WRMSSE y el sesgo de `monitoreo/desempeno.py`, una semana después, y es lo que dispara **ajustar** en [`criterio_retirada.md`](criterio_retirada.md).
 
-| Umbral del precio | Umbral de la categoría | Falsas alarmas (200 normales) | Detecta ofertas ×4 | Detecta hogar ×2 | Detecta +30% de demanda |
-|---|---|---|---|---|---|
-| 0.10 | 0.10 | 3.5% | 100% | 81% | 3.5% |
-| 0.15 | 0.15 | 0% | 99.5% | 7.5% | 0% |
-| **0.15** | **0.05** | **0%** | **99.5%** | **100%** | **0%** |
-
-Elegí **0.15 para `precio_relativo`** (por encima del máximo normal, 0.1185, y por debajo de ofertas ×4, 0.2196) y **0.05 para `CAT_ID`** (cinco veces el máximo normal, 0.0099, y menos de la mitad de hogar ×2, 0.1198). Con esos dos umbrales no hubo ninguna falsa alarma en 200 ventanas normales, y se detectaron el 99.5% de las ventanas de ofertas ×4 y el 100% de las de hogar ×2. El servicio los usa en `servicio/deriva.py`, y la referencia queda en `servicio/referencia_deriva.json`.
+El servicio usa la referencia y los umbrales de `servicio/referencia_deriva.json`. En la simulación, el último lote (16 de mayo) dio PSI de 0.0828, 0.0370 y 0.0001: sin alerta.
 
 **Lo que esta alerta no detecta:**
-- **La deriva conceptual.** Si cambia cuánto se vende con los mismos precios y productos (un competidor que cierra, un cambio de hábitos, un feriado nuevo), el PSI no se mueve (0% de detección con +30%). Eso solo lo ve el costo de stock por semana de `monitoreo/desempeno.py`, al día siguiente.
-- **Las features que no mira.** Un cambio en la mezcla de tiendas, de días de la semana o de días SNAP no mueve estos dos PSI.
-- **Una deriva lenta que ya está pasando.** Los precios suben con el tiempo. En la simulación de 8 semanas de 2016 (`python -m monitoreo.simular_ventas`), la ventana de fines de mayo terminó con un PSI de `precio_relativo` de 0.1267, más que el 0.0616 de toda la prueba. No alerta todavía, pero se acerca a 0.15. Cuando cruce el umbral, la decisión no será arreglar nada sino **reentrenar** con precios más recientes, y recalcular `precio_promedio` y la referencia.
+
+- **La deriva conceptual**, como muestran los escenarios: si cambia cuánto se vende con las mismas features (un competidor que cierra, un cambio de hábitos), el PSI no se mueve.
+- **Las features que no mira.** Un cambio en los días SNAP o de evento, o en la mezcla de tiendas, no mueve estos tres PSI.
+- **Un cambio que llega lento.** `ventas_28d` solo se mueve cuando el cambio ya está en las últimas 4 semanas de historia. Para entonces, el WRMSSE semanal ya lo mostró.

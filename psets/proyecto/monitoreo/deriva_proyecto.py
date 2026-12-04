@@ -1,13 +1,25 @@
-"""La deriva del modelo de demanda: cuanto se mueve el PSI sin que nada cambie, y que pasa con el
-PSI y con el costo de stock cuando hay deriva de datos o deriva conceptual. Se corre desde
-psets/proyecto/, despues de python servicio/exportar_modelo.py:
+"""Simulacion de deriva del proyecto (Semana 14, adaptada al modelo semanal): de donde salen los umbrales
+del monitor del servicio y como se distingue la deriva de datos de la deriva conceptual.
+Se corre desde psets/proyecto/, despues de python -m servicio.exportar_modelo:
 
     python -m monitoreo.deriva_proyecto
 
-Usa los dias de prueba de 2016 (el modelo no los vio) y la version en produccion
-(servicio/modelo.joblib). Cada ventana son 1,000 predicciones, las mismas que guarda el monitor
-del servicio. Al final guarda la referencia del monitor en servicio/referencia_deriva.json, que
-la imagen del servicio lleva adentro.
+1. Referencia: la distribucion de las features vigiladas en las filas con que se entreno el modelo
+   (desarrollo: 104 semanas, de abril de 2014 a abril de 2016).
+2. Ventanas normales: cada una de esas 104 semanas, como si fuera un lote. Su PSI es lo que se mueve
+   solo por la temporada y el azar, sin que nada cambie. El umbral de cada feature es 1.5 veces el
+   maximo de esas 104 ventanas: ninguna semana normal habria alertado.
+3. Escenarios sobre las 4 semanas de prueba (lotes reales de 2016 que el modelo no vio):
+   - sin cambio;
+   - deriva de DATOS: una ola de promociones (30% de las series bajan su precio 25%) y un cambio de
+     surtido (el lote trae 3 veces mas comida); las ventas reales no cambian;
+   - deriva CONCEPTUAL: la demanda sube 10% o 30% con las mismas features (lo que pasaria con un
+     competidor que cierra cerca o un cambio en el habito de compra).
+   En cada uno se mide el PSI (lo que ve el servicio el lunes, sin la verdad) y el WRMSSE y el sesgo
+   (lo que ve monitoreo/desempeno.py el domingo siguiente, con la verdad).
+
+Guarda servicio/referencia_deriva.json (referencia y umbrales, la lee el servicio) y
+monitoreo/deriva_proyecto.csv (todas las ventanas).
 """
 
 import json
@@ -17,108 +29,115 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from modelado.pipeline_proyecto import CORTE, OBJETIVO, RUTA, agregar_features, columnas_modelo, costo_stock
-from servicio.deriva import UMBRALES, VENTANA, proporciones_categoricas, proporciones_numericas, psi
+from modelado import config_proyecto as config
+from modelado.features_proyecto import FEATURES
+from modelado.pipeline_proyecto import cargar_tabla, dividir, metricas
+from servicio.deriva import proporciones, psi
 
 CARPETA = Path(__file__).resolve().parent
 RUTA_REFERENCIA = CARPETA.parent / "servicio" / "referencia_deriva.json"
-RUTA_TABLA = CARPETA / "deriva_proyecto.csv"
+RUTA_RESULTADOS = CARPETA / "deriva_proyecto.csv"
+# Las features que vigila el servicio: el precio frente a su historia (promociones), el nivel de ventas
+# reciente (la feature que mas pesa y la base de la regla) y la mezcla de departamentos (surtido).
+VIGILADAS = {"precio_rel_91d": "numerica", "ventas_28d": "numerica", "dept_id": "categorica"}
+MARGEN = 1.5          # umbral = 1.5 veces el maximo PSI de las semanas normales
+SEMILLA = config.SEMILLA
 
-modelo = joblib.load(CARPETA.parent / "servicio" / "modelo.joblib")
-datos = agregar_features(pd.read_csv(RUTA))
-entrenamiento = datos[datos["DATE"] < CORTE]
-prueba = datos[datos["DATE"] >= CORTE].reset_index(drop=True)
-prueba["estimadas"] = modelo.predict(prueba[columnas_modelo()])  #---------se predice una vez; las ventanas solo eligen filas
 
-#---------la referencia: como se reparten las dos features en ENTRENAMIENTO
-#---------precio_relativo: casillas por deciles (sin cortes repetidos: muchos precios valen exactamente 1.0)
-cortes = sorted(set(np.round(np.quantile(entrenamiento["precio_relativo"].dropna(), np.linspace(0.1, 0.9, 9)), 4)))
-categorias = sorted(entrenamiento["CAT_ID"].unique())
-referencia = {
-    "precio_relativo": {"cortes": cortes, "proporciones": proporciones_numericas(entrenamiento["precio_relativo"].tolist(), cortes).round(6).tolist()},
-    "CAT_ID": {"categorias": categorias, "proporciones": proporciones_categoricas(entrenamiento["CAT_ID"].tolist(), categorias).round(6).tolist()},
+def referencia(tabla):
+    """Cortes por deciles (numericas) o categorias (categoricas), y las proporciones de `tabla` en ellos."""
+    ref = {}
+    for nombre, tipo in VIGILADAS.items():
+        valores = tabla[nombre]
+        if tipo == "numerica":
+            cortes = np.unique(np.nanquantile(valores.to_numpy(float), np.linspace(0.1, 0.9, 9))).tolist()
+            ref[nombre] = {"tipo": tipo, "cortes": cortes}
+        else:
+            ref[nombre] = {"tipo": tipo, "categorias": sorted(valores.astype(str).unique().tolist())}
+        ref[nombre]["proporciones"] = proporciones(valores.tolist(), ref[nombre]).tolist()
+    return ref
+
+
+def psi_de_lote(lote, ref):
+    return {nombre: psi(r["proporciones"], proporciones(lote[nombre].tolist(), r)) for nombre, r in ref.items()}
+
+
+def umbrales_de(normales):
+    """1.5 veces el maximo PSI de las ventanas normales, redondeado hacia arriba a 3 decimales."""
+    return {f: float(np.ceil(MARGEN * normales[f].max() * 1000) / 1000) for f in VIGILADAS}
+
+
+# ---------- Escenarios: cada uno recibe el lote real de una semana y devuelve (lote, y) ----------
+def promociones(lote, rng):
+    """30% de las series bajan su precio 25% el dia previo al origen: cambia precio y precio_rel_91d."""
+    lote = lote.copy()
+    en_oferta = rng.random(len(lote)) < 0.30
+    lote.loc[en_oferta, "precio"] *= 0.75
+    lote.loc[en_oferta, "precio_rel_91d"] *= 0.75
+    return lote, lote["y"]
+
+
+def surtido(lote, rng):
+    """El lote trae 3 veces mas peso de comida: se remuestrean las series con FOODS pesando el triple."""
+    peso = np.where(lote["cat_id"] == "FOODS", 3.0, 1.0)
+    idx = rng.choice(len(lote), size=len(lote), replace=True, p=peso / peso.sum())
+    lote = lote.iloc[np.sort(idx)].copy()
+    lote["item_id"] = lote["item_id"] + "#" + pd.Series(range(len(lote)), index=lote.index).astype(str)  # series distintas
+    return lote, lote["y"]
+
+
+def demanda(factor):
+    def escenario(lote, rng):
+        return lote, rng.poisson(lote["y"].to_numpy(float) * factor).astype(float)  # mismas features, otra demanda
+    return escenario
+
+
+ESCENARIOS = {
+    "sin cambio": ("ninguna", lambda lote, rng: (lote, lote["y"])),
+    "promociones (30% de series, precio -25%)": ("datos", promociones),
+    "surtido (3 veces mas comida)": ("datos", surtido),
+    "demanda +10%": ("conceptual", demanda(1.10)),
+    "demanda +30%": ("conceptual", demanda(1.30)),
 }
 
 
-def medir(ventana, unidades=None):
-    """PSI de las dos features contra entrenamiento, y costo de stock y MAE del modelo."""
-    reales = ventana[OBJETIVO] if unidades is None else unidades
-    return {
-        "psi_precio_relativo": round(psi(referencia["precio_relativo"]["proporciones"],
-                                         proporciones_numericas(ventana["precio_relativo"].tolist(), cortes)), 4),
-        "psi_categoria": round(psi(referencia["CAT_ID"]["proporciones"],
-                                   proporciones_categoricas(ventana["CAT_ID"].tolist(), categorias)), 4),
-        "costo_stock": round(float(costo_stock(reales, ventana["estimadas"])), 4),
-        "mae": round(float(np.mean(np.abs(reales - ventana["estimadas"]))), 4),
-    }
-
-
-def ventana_normal(semilla):
-    return prueba.sample(VENTANA, replace=True, random_state=semilla)
-
-
-def ventana_de_ofertas(semilla, peso):
-    """DERIVA DE DATOS: una temporada de promociones. Los dias con el producto en oferta
-    (precio_relativo < 0.95) salen `peso` veces mas seguido. Son filas reales: su venta es real."""
-    pesos = np.where(prueba["precio_relativo"] < 0.95, peso, 1)
-    return prueba.sample(VENTANA, replace=True, weights=pesos, random_state=semilla)
-
-
-def ventana_de_hogar(semilla, peso):
-    """DERIVA DE DATOS: el servicio recibe sobre todo productos del hogar (por ejemplo, un tablero
-    que solo mira ese departamento). Los dias de HOUSEHOLD salen `peso` veces mas seguido."""
-    pesos = np.where(prueba["CAT_ID"] == "HOUSEHOLD", peso, 1)
-    return prueba.sample(VENTANA, replace=True, weights=pesos, random_state=semilla)
-
-
-def ventana_con_mas_demanda(semilla, factor):
-    """DERIVA CONCEPTUAL: los mismos productos, tiendas, dias y precios, pero se vende `factor` veces
-    mas (por ejemplo, cierra un competidor cercano). Cambia la relacion entre la entrada y las ventas."""
-    ventana = ventana_normal(semilla)
-    return ventana, ventana[OBJETIVO] * factor
-
-
 if __name__ == "__main__":
-    print(f"Prueba completa contra entrenamiento: {medir(prueba)}")
+    modelo = joblib.load(CARPETA.parent / "servicio" / "modelo.joblib")
+    desarrollo, prueba = dividir(cargar_tabla())
+    ref = referencia(desarrollo)
 
-    #---------Paso 1: 200 ventanas normales, para saber cuanto se mueve el PSI solo por azar
-    normales = pd.DataFrame([medir(ventana_normal(s)) for s in range(200)])
-    print("\n200 ventanas normales de", VENTANA, "predicciones:")
-    print(normales.describe(percentiles=[0.95]).loc[["mean", "95%", "max"]].round(4).to_string())
+    filas = []
+    for origen, lote in desarrollo.groupby("origen"):
+        filas.append({"escenario": "normal (semana de entrenamiento)", "tipo": "ninguna", "origen": origen,
+                      "series": len(lote), **psi_de_lote(lote, ref)})
+    normales = pd.DataFrame(filas)
+    umbrales = umbrales_de(normales)
 
-    #---------Paso 2: cada deriva con intensidad creciente, 10 ventanas por intensidad
-    filas = [{"escenario": "normal (maximo de 200)", **normales.max().round(4).to_dict()}]
-    for peso in [2, 4, 8]:
-        filas.append({"escenario": f"datos: ofertas x{peso}",
-                      **pd.DataFrame([medir(ventana_de_ofertas(s, peso)) for s in range(10)]).mean().round(4).to_dict()})
-    for peso in [2, 4]:
-        filas.append({"escenario": f"datos: hogar x{peso}",
-                      **pd.DataFrame([medir(ventana_de_hogar(s, peso)) for s in range(10)]).mean().round(4).to_dict()})
-    for factor in [1.1, 1.3, 1.5]:
-        filas.append({"escenario": f"conceptual: +{round((factor - 1) * 100)}% de demanda",
-                      **pd.DataFrame([medir(*ventana_con_mas_demanda(s, factor)) for s in range(10)]).mean().round(4).to_dict()})
-    tabla = pd.DataFrame(filas)
-    tabla.to_csv(RUTA_TABLA, index=False)
-    print("\n" + tabla.to_string(index=False))
+    rng = np.random.default_rng(SEMILLA)
+    for nombre, (tipo, escenario) in ESCENARIOS.items():
+        for origen, lote in prueba.groupby("origen"):
+            lote, y = escenario(lote, rng)
+            pred = modelo.predict(lote[FEATURES])
+            m = metricas(lote.assign(y=np.asarray(y, float)), pred)
+            filas.append({"escenario": nombre, "tipo": tipo, "origen": origen, "series": len(lote),
+                          **psi_de_lote(lote, ref), "wrmsse": m["wrmsse"], "sesgo": m["sesgo"]})
+    resultados = pd.DataFrame(filas)
+    resultados["alerta_psi"] = np.column_stack([resultados[f] > u for f, u in umbrales.items()]).any(axis=1)
+    resultados["veces_la_referencia"] = resultados["wrmsse"] / config.WRMSSE_PRUEBA_DECISION
+    resultados.round(4).to_csv(RUTA_RESULTADOS, index=False)
 
-    #---------Paso 3: el umbral. Falsas alarmas en ventanas normales contra deteccion de las dos derivas de datos
-    ofertas = pd.DataFrame([medir(ventana_de_ofertas(s, 4)) for s in range(200)])
-    hogar = pd.DataFrame([medir(ventana_de_hogar(s, 2)) for s in range(200)])
+    RUTA_REFERENCIA.write_text(json.dumps({"features": ref, "umbrales": umbrales, "ventana": 3000,
+                                           "filas_referencia": len(desarrollo)}, indent=2) + "\n")
 
-    conceptual = pd.DataFrame([medir(*ventana_con_mas_demanda(s, 1.3)) for s in range(200)])
-
-    def alerta(medidas, umbral_precio, umbral_categoria):
-        return (medidas["psi_precio_relativo"] > umbral_precio) | (medidas["psi_categoria"] > umbral_categoria)
-
-    #---------primero un mismo umbral para las dos, despues un umbral para cada una
-    candidatos = [(u, u) for u in [0.05, 0.10, 0.15, 0.20]] + [(0.15, 0.05), (UMBRALES["precio_relativo"], UMBRALES["CAT_ID"])]
-    umbrales = pd.DataFrame([{"umbral_precio": up, "umbral_categoria": uc,
-                              "falsas_alarmas": alerta(normales, up, uc).mean(),
-                              "deteccion_ofertas_x4": alerta(ofertas, up, uc).mean(),
-                              "deteccion_hogar_x2": alerta(hogar, up, uc).mean(),
-                              "deteccion_demanda_+30%": alerta(conceptual, up, uc).mean()}
-                             for up, uc in dict.fromkeys(candidatos)])
-    print(f"\nUmbrales (los del servicio son {UMBRALES}):\n" + umbrales.to_string(index=False))
-
-    RUTA_REFERENCIA.write_text(json.dumps(referencia, indent=2))
-    print(f"\nReferencia del monitor guardada en servicio/{RUTA_REFERENCIA.name}")
+    pd.set_option("display.width", 200)
+    print(f"Referencia: {len(desarrollo):,} filas de entrenamiento. PSI de las {len(normales)} semanas normales:")
+    print(normales[list(VIGILADAS)].describe().loc[["mean", "50%", "max"]].round(4).to_string())
+    print(f"\nUmbrales ({MARGEN} veces el maximo normal): {umbrales}")
+    print(f"Semanas normales que habrian alertado: {int(resultados.loc[:len(normales) - 1, 'alerta_psi'].sum())}")
+    print("\nEscenarios sobre las 4 semanas de prueba (promedio de las 4 semanas; alerta = semanas con alerta):")
+    resumen = resultados[resultados["escenario"] != "normal (semana de entrenamiento)"].groupby(
+        ["escenario", "tipo"], sort=False).agg(**{f: (f, "mean") for f in VIGILADAS}, alerta=("alerta_psi", "sum"),
+                                               wrmsse=("wrmsse", "mean"), sesgo=("sesgo", "mean"),
+                                               veces=("veces_la_referencia", "mean"))
+    print(resumen.round(4).to_string())
+    print(f"\nReferencia y umbrales en {RUTA_REFERENCIA.relative_to(CARPETA.parent)}, ventanas en {RUTA_RESULTADOS.name}")

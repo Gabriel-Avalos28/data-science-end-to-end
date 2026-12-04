@@ -65,7 +65,7 @@ def con_ajuste(resumen):
     resumen = resumen.copy()
     # TODO 1: ajustar es True en las semanas con recall menor que
     # UMBRAL_AJUSTE.
-    resumen["ajustar"] = False
+    resumen["ajustar"] = resumen["recall"] < UMBRAL_AJUSTE  #---------detecta menos de 3/4 de lo que detectaba en prueba: hay que reentrenar
     return resumen
 
 
@@ -75,7 +75,8 @@ def con_retiro(resumen):
     # TODO 2: retirar es True cuando el costo estuvo en VECES_COSTO *
     # COSTO_NORMAL o mas durante SEMANAS_SEGUIDAS semanas seguidas, contando
     # la actual.
-    resumen["retirar"] = False
+    minimo = resumen["costo"].rolling(SEMANAS_SEGUIDAS).min()  #---------la semana mas barata de las ultimas; NaN en la primera
+    resumen["retirar"] = minimo >= VECES_COSTO * COSTO_NORMAL  #---------solo si TODAS las semanas seguidas costaron el doble de una normal
     return resumen
 
 
@@ -93,7 +94,9 @@ def grupos_a_revisar(pagos):
     print(f"Antes del {INICIO_CAMBIO}, falsas alarmas entre los pagos legitimos: {total:.3f} del total")
     # TODO 3: deja solo los grupos con al menos MINIMO_GRUPO pagos y con
     # falsas_alarmas mayor que VECES_GRUPO * total.
-    return por_grupo
+    suficientes = por_grupo["pagos"] >= MINIMO_GRUPO  #---------con pocos pagos la tasa salta mucho por azar
+    peor = por_grupo["falsas_alarmas"] > VECES_GRUPO * total  #---------a este grupo lo molestamos mas del doble que al total
+    return por_grupo[suficientes & peor]
 
 
 def con_decision(resumen):
@@ -101,7 +104,8 @@ def con_decision(resumen):
     "mantener", con el mismo orden que el Ejercicio 1."""
     resumen = resumen.copy()
     # Retirar pesa mas que ajustar; si no hay ninguna de las dos, mantener.
-    resumen["decision"] = "mantener"
+    resumen["decision"] = np.where(resumen["retirar"], "retirar",  #---------apagar pesa mas que reentrenar
+                                   np.where(resumen["ajustar"], "ajustar", "mantener"))
     return resumen
 
 
@@ -112,6 +116,7 @@ def con_espera(resumen):
     resumen = resumen.copy()
     # Las semanas con madura en False pasan a "esperar"; las demas conservan
     # su decision.
+    resumen["decision"] = np.where(resumen["madura"], resumen["decision"], "esperar")  #---------sus fraudes pueden seguir llegando hasta 21 dias despues: todavia no se juzga
     return resumen
 
 
