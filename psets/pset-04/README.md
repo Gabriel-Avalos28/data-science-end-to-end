@@ -2,7 +2,7 @@
 
 **Asignado:** Semana 12, Sesión 1. **Vence:** Semana 15, Sesión 2.
 
-El modelo final de tu proyecto (PSet 3), puesto a trabajar: servido con el patrón que exige tu caso de uso, registrado con su versión, vigilado en producción y explicado a quien decide si se usa. Cada pieza sale del Ejercicio 3 de una sesión de las Semanas 12 a 15, y el Laboratorio Integrador II (Semana 15, Sesión 2) es la sesión para cerrar lo que falte. En la Semana 16, Sesión 1 presentas el proyecto completo tal como queda en este PSet.
+El modelo final de tu proyecto (PSet 3), puesto a trabajar: servido con el patrón que exige tu caso de uso, registrado con su versión, vigilado en producción y explicado a quien decide si se usa. Cada pieza sale del Ejercicio 3 de una sesión de las Semanas 12 a 15, y el Laboratorio Integrador II (Semana 15, Sesión 2) recorre la misma cadena, de punta a punta, sobre un dataset común. En la Semana 16, Sesión 1 presentas el proyecto completo tal como queda en este PSet.
 
 ## Entregables
 

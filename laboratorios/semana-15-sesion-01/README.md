@@ -249,17 +249,4 @@ Lo más importante: **apagar el modelo no protege a este grupo**. La regla cubre
 
 ## Antes de la próxima sesión
 
-**Sin lectura nueva.** La próxima sesión es el Laboratorio Integrador II, para cerrar el PSet 4. Revisa la tabla de entregables de [`psets/pset-04/README.md`](../../psets/pset-04/README.md) y anota qué pieza de tu proyecto falta o no corre todavía.
-
-Revisé las 8 piezas de la tabla de entregables: **todas existen en el proyecto y corren**. `pytest psets/proyecto` da `39 passed`.
-
-| Pieza | Dónde está |
-|---|---|
-| Patrón de despliegue | `docs/despliegue.md`: lote semanal, 3,000 series en 3.5 s |
-| Pruebas del pipeline en GitHub Actions | `modelado/test_pipeline_proyecto.py` y `.github/workflows/pruebas.yml` |
-| Servicio de predicción | `servicio/` (`api.py`, `test_api.py`, `Dockerfile`, `requirements.txt`, `exportar_modelo.py`) |
-| Modelo registrado y versionado | `m5-forecast-modelo` en MLflow, versión 1 con el alias `champion`, que reproduce la corrida `99727a2e225644c2a3c778adc6b1bfa4` del PSet 3 (`docs/despliegue.md` y `docs/decision_modelo.md`) |
-| Métricas del servicio | `GET /metricas` y `docs/monitoreo.md` |
-| Deriva y alerta | `monitoreo/deriva_proyecto.py` y `GET /deriva` |
-| Diapositivas técnica y ejecutiva | `docs/resultados_tecnico.pdf` y `docs/resultados_ejecutivo.pdf` |
-| Criterio de retirada | `docs/criterio_retirada.md` y `monitoreo/criterio_retirada.py` |
+**Sin lectura nueva.** La próxima sesión es el Laboratorio Integrador II: el recorrido de las Semanas 8 a 15 (warehouse en DuckDB, entrenamiento, registro, predicción por lotes, monitoreo y criterio de retirada) en un solo proyecto, sobre reservas de hotel. Llega con MLflow respondiendo en tu Codespace (`bash .devcontainer/mlflow-server.sh` desde la raíz si no responde). El PSet 4 vence ese día.
