@@ -1,0 +1,5 @@
+mes,reservas_Portugal,reservas_resto,tasa_Portugal,tasa_resto,revisar
+2017-05,568,2975,0.044,0.067,False
+2017-06,590,2611,0.049,0.09,False
+2017-07,578,2748,0.128,0.088,True
+2017-08,718,2391,0.096,0.065,True

@@ -1,0 +1,5 @@
+mes,reservas,cancelaciones,recall,costo_modelo,costo_sin_modelo,psi_lead_time,decision
+2017-05,6305,2762,0.586,159300,276200,0.162,mantener
+2017-06,5639,2438,0.596,151400,243800,0.234,mantener
+2017-07,5310,1984,0.473,167800,198400,0.308,ajustar
+2017-08,4923,1814,0.436,147200,181400,0.227,ajustar

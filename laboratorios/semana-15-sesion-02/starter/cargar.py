@@ -23,9 +23,9 @@ con.execute(f"CREATE OR REPLACE TABLE reservas AS SELECT * FROM read_parquet('{R
 # produccion desde ahi.
 PERIODO = f"""
     CASE
-        WHEN arrival_date >= DATE '{INICIO_PRODUCCION}' THEN 'produccion'
-        WHEN id_reserva % 5 = 0 THEN 'validacion'
-        ELSE 'entrenamiento'
+        WHEN arrival_date < DATE '{INICIO_VALIDACION}' THEN 'entrenamiento'
+        WHEN arrival_date < DATE '{INICIO_PRODUCCION}' THEN 'validacion'
+        ELSE 'produccion'
     END
 """
 
@@ -47,7 +47,13 @@ FROM reservas
 # TODO 2: por periodo, la cantidad de reservas, la tasa de cancelacion
 # (redondeada a 3 decimales) y la primera y la ultima fecha de llegada,
 # ordenado por la primera fecha.
-resumen = con.execute("SELECT count(*) AS reservas FROM reservas_modelo").df()
+resumen = con.execute("""
+    SELECT periodo, count(*) AS reservas, round(avg(is_canceled), 3) AS tasa_cancelacion,
+           min(arrival_date) AS primera_llegada, max(arrival_date) AS ultima_llegada
+    FROM reservas_modelo
+    GROUP BY periodo
+    ORDER BY primera_llegada
+""").df()
 
 print(f"{RUTA_DB}: {con.execute('SELECT count(*) FROM reservas').fetchone()[0]} reservas")
 print(resumen.to_string(index=False))
