@@ -64,15 +64,15 @@ Al limitar la profundidad a 8, el error en entrenamiento sube (ya no puede memor
 
 **Tu voto, antes de discutir en pareja** (A, B, C o D):
 
-_(se completa en clase: el enunciado del ConcepTest no está en el repositorio)_
+_(tu voto)_
 
 **Tu razonamiento:**
 
-_(se completa en clase)_
+_(tu respuesta)_
 
 **Después de discutir en pareja, ¿cambiaste de voto? ¿Por qué?**
 
-_(se completa en clase)_
+_(tu respuesta)_
 
 ## Ejercicio 2: regularizar una regresión que se sobreajusta
 

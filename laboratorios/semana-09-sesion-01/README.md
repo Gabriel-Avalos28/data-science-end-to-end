@@ -14,7 +14,9 @@ pandas y matplotlib, de la sesión pasada. numpy se instala junto con pandas; ve
 python3 -c "import numpy; print(numpy.__version__)"
 ```
 
-Ten a mano tus 3 hallazgos de la exploración de la Semana 8, Sesión 2: las features de hoy salen de ahí.
+Ten a mano tu notebook de exploración de la Semana 8, Sesión 2: las features de hoy salen de tus 3 hallazgos.
+
+Los laboratorios de hoy siguen siendo notebooks: diseñar una feature es probar varias ideas y mirar cuál aporta. La próxima sesión, las features que se queden pasan a un script, que es lo que corre en producción.
 
 ## Antes de empezar
 
@@ -36,12 +38,7 @@ Creando columnas nuevas a partir de las que ya existen. Para la tarifa fija, una
 
 ## Ejercicio 1: features de fecha y hora
 
-Archivo: [`starter/ejercicio1_features_tiempo.py`](./starter/ejercicio1_features_tiempo.py), sobre [`starter/viajes_taxi.csv`](./starter/viajes_taxi.csv), el mismo dataset de la sesión pasada. El script ya quita los errores confirmados, convierte `fecha_hora_inicio` y compara la tarifa por kilómetro según la hora pico; faltan 4 `TODO`: hora, día de la semana, fin de semana, hora pico y la hora como ciclo. Córrelo una vez antes de tocar nada:
-
-```
-cd laboratorios/semana-09-sesion-01/starter
-python3 ejercicio1_features_tiempo.py
-```
+Notebook: [`starter/ejercicio1_features_tiempo.ipynb`](./starter/ejercicio1_features_tiempo.ipynb), sobre [`starter/viajes_taxi.csv`](./starter/viajes_taxi.csv), el mismo dataset de la sesión pasada. Ya quita los errores confirmados, convierte `fecha_hora_inicio` y compara la tarifa por kilómetro según la hora pico; faltan 4 `TODO`: hora, día de la semana, fin de semana, hora pico y la hora como ciclo. Córrelo completo una vez antes de tocar nada (**Run All**).
 
 **Respuesta 1 (TODO 4), antes de ver la solución:** si dejas la hora como un número del 0 al 23, ¿qué tan lejos queda la hora 23 de la hora 0 para un modelo que mide distancias entre números? ¿Y en el reloj?
 
@@ -63,15 +60,21 @@ La parte del tráfico. La duración le diría al modelo si el viaje fue lento, y
 
 ## Durante el ConcepTest
 
-_No se realizó ConcepTest en esta sesión._
+**Tu voto, antes de discutir en pareja** (A, B, C o D):
+
+_(tu voto)_
+
+**Tu razonamiento:**
+
+_(tu respuesta)_
+
+**Después de discutir en pareja, ¿cambiaste de voto? ¿Por qué?**
+
+_(tu respuesta)_
 
 ## Ejercicio 2: zona, codificación y disponibilidad
 
-Solo o en pareja. Archivo: [`starter/ejercicio2_features_zona.py`](./starter/ejercicio2_features_zona.py), sobre el mismo `viajes_taxi.csv`. Completa los 4 `TODO`. Al final, el script imprime una comprobación por TODO: complétalos hasta que todas digan `OK`.
-
-```
-python3 ejercicio2_features_zona.py
-```
+Solo o en pareja. Notebook: [`starter/ejercicio2_features_zona.ipynb`](./starter/ejercicio2_features_zona.ipynb), sobre el mismo `viajes_taxi.csv`. Completa los 4 `TODO`. La última celda imprime una comprobación por TODO: complétalos hasta que todas digan `OK`.
 
 **Respuesta 1:** ¿cuántos viajes tienen `es_tarifa_fija` en 1, y qué tarifa mínima y máxima tienen? ¿Qué te dice eso sobre lo que un modelo lineal puede aprender con esta columna?
 
@@ -87,11 +90,11 @@ One-hot crea 8 columnas, una por zona, y la ordinal crea 1 sola, con números de
 
 ## Ejercicio 3: dos features para tu proyecto
 
-Usa el mismo archivo de la exploración de la Semana 8 y la plantilla [`plantilla-features/features_proyecto.py`](./plantilla-features/features_proyecto.py).
+Usa el mismo archivo de tu exploración de la Semana 8 y copia la plantilla [`plantilla-features/features_proyecto.ipynb`](./plantilla-features/features_proyecto.ipynb) a `psets/proyecto/modelado/`, al lado de tu notebook de exploración. Todo lo que pide este ejercicio queda en el notebook: el código de cada feature, la evidencia y la justificación en las celdas de texto.
 
 ### Paso 1: el momento de la predicción (5 minutos)
 
-Escribe qué predice tu modelo y en qué momento: qué información existe en ese instante y cuál todavía no.
+En la primera celda de texto, escribe qué predice tu modelo y en qué momento: qué información existe en ese instante y cuál todavía no.
 
 Mi modelo predice `UNITS`, cuántas unidades de un producto se van a vender en una tienda en un día. La predicción se hace antes de que empiece ese día, para saber cuánto stock tener.
 
@@ -100,9 +103,9 @@ Mi modelo predice `UNITS`, cuántas unidades de un producto se van a vender en u
 
 ### Paso 2: construye las 2 features (15 minutos)
 
-Completa la plantilla con 2 columnas nuevas, derivadas de las existentes. Al menos una tiene que salir de uno de tus hallazgos de la exploración.
+Crea 2 columnas nuevas, derivadas de las existentes, cada una en su celda y con su evidencia (una correlación, una diferencia de promedios). Al menos una tiene que salir de uno de tus hallazgos de la exploración. Si pruebas una idea que no aporta, deja la celda y escribe por qué la descartas: también es evidencia.
 
-El archivo tiene 59 millones de filas, así que la plantilla lo lee por partes (igual que en la Semana 8). Antes de calcular nada, separo entrenamiento (hasta 2015) y prueba (2016), porque el precio promedio de cada producto lo calculo solo con entrenamiento. Las dos features se miden en una muestra al azar del 1% y solo con los días de entrenamiento (424,975 filas).
+Las 2 features están en el notebook, cada una en su celda con su evidencia. El archivo tiene 59 millones de filas, así que el notebook lo lee por partes, igual que la exploración. Antes de calcular nada separo entrenamiento (hasta 2015) y prueba (2016), porque el precio promedio de cada producto lo calculo solo con entrenamiento. La evidencia sale de una muestra al azar del 1% y solo de los días de entrenamiento (424,975 filas).
 
 ```python
 # Feature 1: cuantos dias lleva el producto a la venta en esa tienda
@@ -112,11 +115,13 @@ datos["dias_desde_lanzamiento"] = (pd.to_datetime(datos["DATE"]) - pd.to_datetim
 datos["precio_relativo"] = datos["SELL_PRICE"] / datos["precio_promedio"]
 ```
 
-`fecha_lanzamiento` es el primer día en que cada producto se vendió en cada tienda (el primer día sin `IS_PRE_LAUNCH`), y `precio_promedio` es el promedio de `SELL_PRICE` de cada producto en cada tienda antes de 2016.
+`fecha_lanzamiento` es el primer día en que cada producto se vendió en cada tienda (el primer día sin `IS_PRE_LAUNCH`), y `precio_promedio` es el promedio de `SELL_PRICE` de cada producto en cada tienda antes de 2016. La primera feature sale de mi Hallazgo 1 de la exploración. La última celda guarda la muestra con las dos features en `psets/proyecto/data/processed/muestra_con_features.csv.gz`, que es lo que lee el pipeline de la próxima sesión.
 
 ### Paso 3: justifica cada feature (5 minutos)
 
-Para cada una: de qué hallazgo o conocimiento del dominio sale, qué evidencia muestra que aporta (una correlación, una diferencia de promedios), y por qué existe en el momento de predecir. Si alguna es categórica, di qué codificación usarías según el modelo que planeas entrenar.
+Debajo de cada feature: de qué hallazgo o conocimiento del dominio sale, qué evidencia muestra que aporta, y por qué existe en el momento de predecir. Si alguna es categórica, di qué codificación usarías según el modelo que planeas entrenar. Antes de hacer commit, reinicia el kernel y corre todo.
+
+La justificación de cada una está debajo de su celda en el notebook. Resumida:
 
 **Feature 1:**
 
@@ -129,6 +134,10 @@ La evidencia es débil: la correlación con `UNITS` es -0.008 y el promedio casi
 `precio_relativo`. Sale del conocimiento del negocio y de la idea de "ratios" del artículo: el precio solo no dice si un producto está barato, porque un precio de 3 USD puede ser caro para un producto y barato para otro. Dividido para su precio promedio, 0.9 significa "10% más barato de lo normal", es decir, en oferta.
 
 La evidencia es más clara: en oferta (menos de 0.95) se venden 1.94 unidades en promedio, contra 1.36 a precio normal, un 43% más. El efecto viene sobre todo de FOODS (2.77 en oferta contra 2.03 normal), mientras que en HOBBIES y HOUSEHOLD casi no cambia. La correlación lineal es baja (-0.022) porque la relación no es una línea recta: también los días con precio más alto (más de 1.05) venden más que los normales (1.67), seguramente porque los precios suben con los años y mezcla productos de distintos periodos. Por eso convendría un modelo de árboles o cruzar la feature con la categoría. Existe al momento de predecir porque el precio de la semana se fija antes, y el promedio se calcula solo con entrenamiento, así no hay data leakage. Es numérica, así que no necesita codificación.
+
+**Ruta de tu notebook de features en tu fork:**
+
+[`psets/proyecto/modelado/features_proyecto.ipynb`](../../psets/proyecto/modelado/features_proyecto.ipynb), al lado de mi notebook de exploración. Lo corrí completo desde un kernel nuevo.
 
 ## Antes de la próxima sesión
 

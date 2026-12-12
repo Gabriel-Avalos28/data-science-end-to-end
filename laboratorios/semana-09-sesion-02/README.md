@@ -16,7 +16,7 @@ python3 -c "import sklearn; print(sklearn.__version__)"
 
 Este laboratorio usa `sparse_output=False` en `OneHotEncoder`, disponible desde scikit-learn 1.2. El `requirements.txt` del repositorio ya fija una versión posterior.
 
-Ten a mano el script de features de tu proyecto de la sesión pasada.
+Ten a mano tu notebook de features de la sesión pasada. Los tres ejercicios de hoy son scripts, no notebooks: un pipeline de preparación es código de producción, que tiene que correr igual cada vez y que otros archivos importan. En el Ejercicio 3, la preparación de tu proyecto pasa del notebook donde la probaste a ese script.
 
 ## Antes de empezar
 
@@ -65,7 +65,17 @@ Esperaba que cambiara poco, y casi no cambió: 2.5375 con fuga y 2.5373 sin fuga
 
 ## Durante el ConcepTest
 
-_No se realizó ConcepTest en esta sesión._
+**Tu voto, antes de discutir en pareja** (A, B, C o D):
+
+_(tu voto)_
+
+**Tu razonamiento:**
+
+_(tu respuesta)_
+
+**Después de discutir en pareja, ¿cambiaste de voto? ¿Por qué?**
+
+_(tu respuesta)_
 
 ## Ejercicio 2: el pipeline completo
 
@@ -93,15 +103,36 @@ Coinciden con las de entrenamiento: el imputador aprendió una distancia de 6.94
 
 Como el Bronx nunca apareció en entrenamiento, con `handle_unknown="ignore"` las 8 columnas de zona de origen quedan en 0, y el viaje igual sale con sus 25 columnas, así que el modelo puede usarlo. Con `pd.get_dummies` aplicado solo a ese viaje habrían salido 10 columnas distintas, entre ellas una `zona_origen_Bronx` que el modelo no conoce, y faltarían todas las demás. No coincidiría con las columnas de entrenamiento y el modelo no podría predecir.
 
-## Ejercicio 3: el pipeline de tu proyecto
+## Ejercicio 3: el pipeline de tu proyecto, como script
 
-Usa tu archivo con las 2 features de la sesión pasada y la plantilla [`plantilla-pipeline/pipeline_proyecto.py`](./plantilla-pipeline/pipeline_proyecto.py).
+Copia la plantilla [`plantilla-pipeline/pipeline_proyecto.py`](./plantilla-pipeline/pipeline_proyecto.py) a `psets/proyecto/modelado/`, al lado de tu notebook de features. Desde la próxima sesión, tus notebooks de modelos importan este archivo en vez de copiar su código:
 
-### Paso 1: clasifica tus columnas (5 minutos)
+```python
+from pipeline_proyecto import cargar_y_dividir, construir_preparacion
+```
+
+Mi versión de este ejercicio está completa en [`plantilla-pipeline/pipeline_proyecto.py`](./plantilla-pipeline/pipeline_proyecto.py), con las funciones `agregar_features`, `cargar_y_dividir` y `construir_preparacion`, y lee la muestra con features que guarda mi notebook [`psets/proyecto/modelado/features_proyecto.ipynb`](../../psets/proyecto/modelado/features_proyecto.ipynb). En `psets/proyecto/modelado/pipeline_proyecto.py` está la versión final del proyecto, la del grupo en el PSet 3 (la tabla semanal y el LightGBM), que es la que importan el registro, el servicio y el monitoreo del PSet 4.
+
+### Paso 1: pasa tus features a `agregar_features` (5 minutos)
+
+Copia de tu notebook de la sesión pasada solo las líneas que construyen tus 2 features, dentro de la función `agregar_features`. Sin gráficos, sin `print` y sin las celdas que usaste para probar ideas: esas se quedan en el notebook, como evidencia de por qué elegiste cada feature.
+
+```python
+def agregar_features(datos):
+    datos = datos.copy()
+    datos["dias_desde_lanzamiento"] = (pd.to_datetime(datos["DATE"]) - pd.to_datetime(datos["fecha_lanzamiento"])).dt.days
+    datos["precio_relativo"] = datos["SELL_PRICE"] / datos["precio_promedio"]
+    datos[YA_LISTAS] = datos[YA_LISTAS].astype(int)  # vienen como True/False
+    return datos
+```
+
+`fecha_lanzamiento` (el primer día a la venta de cada producto en cada tienda) y `precio_promedio` (el promedio de `SELL_PRICE` de cada producto en cada tienda antes de 2016) los calcula el notebook de features sobre el archivo completo, porque necesitan recorrer las 59 millones de filas; la muestra que guarda ya los trae unidos.
+
+### Paso 2: clasifica tus columnas (5 minutos)
 
 Escribe qué columnas son numéricas, cuáles categóricas y cuáles ya están listas, y cuál es el objetivo. Deja fuera toda columna que no exista al momento de predecir.
 
-Uso `obt_sales.csv.gz` (ventas diarias de Walmart), a través de la muestra del 1% con mis 2 features que guarda el script de la sesión pasada (468,820 filas, sin los días antes del lanzamiento).
+Uso `obt_sales.csv.gz` (ventas diarias de Walmart), a través de la muestra del 1% con mis 2 features que guarda el notebook de la sesión pasada (468,820 filas, sin los días antes del lanzamiento).
 
 - **Objetivo:** `UNITS`, las unidades vendidas de un producto en una tienda en un día.
 - **Numéricas** (se imputan con la mediana y se escalan): `SELL_PRICE`, `precio_relativo` y `dias_desde_lanzamiento`.
@@ -110,15 +141,23 @@ Uso `obt_sales.csv.gz` (ventas diarias de Walmart), a través de la muestra del 
 - **Fuera, porque no existen al predecir:** `REVENUE` (es `UNITS × SELL_PRICE`), `IS_SALES_SPIKE` e `IS_SUSPECTED_STOCKOUT_...`, que se marcan mirando las ventas del mismo día. Lo comprobé en las primeras 300 mil filas: cuando `IS_SUSPECTED_STOCKOUT_CONSERVATIVE` es 1, `UNITS` siempre es 0, y cuando `IS_SALES_SPIKE` es 1, `UNITS` siempre es 21 o más. Le estarían dando la respuesta al modelo.
 - **Fuera por otras razones:** `ITEM_ID`, porque tiene 3049 productos y one-hot crearía 3049 columnas, y `DATE`, que solo uso para dividir.
 
-### Paso 2: decide cómo dividir (5 minutos)
+### Paso 3: decide cómo dividir (5 minutos)
 
-¿Tu modelo predice el futuro a partir de filas con fecha? Si sí, divide por fecha; si no, al azar. Justifica.
+¿Tu modelo predice el futuro a partir de filas con fecha? Si sí, divide por fecha dentro de `cargar_y_dividir`; si no, al azar. Justifica.
 
-Divido por fecha: entrenamiento hasta el 2015-12-31 y prueba desde el 2016-01-01 hasta el 2016-05-22, el mismo corte de la sesión pasada. Mi modelo predice ventas de días que todavía no pasaron. Si dividiera al azar, el modelo entrenaría con días de 2016 para predecir días de 2015, o sea que vería el futuro, y eso también es fuga. Con la división por fecha, la prueba se parece a usar el modelo de verdad.
+Divido por fecha dentro de `cargar_y_dividir`: entrenamiento hasta el 2015-12-31 y prueba desde el 2016-01-01 hasta el 2016-05-22, el mismo corte del notebook de features. Mi modelo predice ventas de días que todavía no pasaron. Si dividiera al azar, el modelo entrenaría con días de 2016 para predecir días de 2015, o sea que vería el futuro, y eso también es fuga. Con la división por fecha, la prueba se parece a usar el modelo de verdad.
 
-### Paso 3: construye y corre el pipeline (15 minutos)
+### Paso 4: corre el script (10 minutos)
 
-Completa la plantilla y córrela. Anota la forma de los conjuntos de entrenamiento y prueba ya preparados, y la lista de columnas que produce.
+Desde una terminal, en `psets/proyecto/modelado/`:
+
+```
+python3 pipeline_proyecto.py
+```
+
+Si corre de principio a fin en una terminal nueva, sin el notebook abierto, otro código ya lo puede importar. Anota la forma de los conjuntos de entrenamiento y prueba ya preparados, y la lista de columnas que produce.
+
+Corrí mi script en una terminal nueva, sin el notebook abierto (`cd laboratorios/semana-09-sesion-02/plantilla-pipeline` y `python3 pipeline_proyecto.py`), y corrió de principio a fin en unos 30 segundos:
 
 - **Entrenamiento:** (424975, 26). **Prueba:** (43845, 26).
 - **Las 26 columnas:** 3 numéricas + 20 de one-hot (3 categorías + 10 tiendas + 7 días) + 3 ya listas:
